@@ -27,7 +27,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::uinput::UInput;
-use super::{ActiveApp, Backend, Result, RunningApp, Selection};
+use super::{ActiveApp, Backend, PasteShortcut, Result, RunningApp, Selection};
 use crate::keymap;
 
 /// Wayland injection + clipboard + selection. Active-app identity is **not**
@@ -99,14 +99,27 @@ impl WaylandBackend {
 
 impl Backend for WaylandBackend {
     fn paste_text(&mut self, text: &str, html: Option<&str>) -> Result<()> {
+        self.paste_text_with_shortcut(text, html, PasteShortcut::CtrlV)
+    }
+
+    fn paste_text_with_shortcut(
+        &mut self,
+        text: &str,
+        html: Option<&str>,
+        shortcut: PasteShortcut,
+    ) -> Result<()> {
         // Offer text/plain (+ text/html when supplied), like the Windows helper's
-        // dual-format clipboard, then synthesize Ctrl+V.
+        // dual-format clipboard, then synthesize the paste shortcut.
         self.clipboard_set_rich(text, html)?;
-        // Let the new selection owner register before Ctrl+V reads it.
+        // Let the new selection owner register before the target app reads it.
         std::thread::sleep(std::time::Duration::from_millis(30));
         let ctrl = keymap::flag_to_evdev("Control").unwrap();
+        let shift = keymap::flag_to_evdev("Shift").unwrap();
         let v = keymap::vk_to_evdev(b'V' as u32).ok_or("no evdev for V")?;
-        self.uinput.chord(v, &[ctrl])
+        match shortcut {
+            PasteShortcut::CtrlV => self.uinput.chord(v, &[ctrl]),
+            PasteShortcut::CtrlShiftV => self.uinput.chord(v, &[ctrl, shift]),
+        }
     }
 
     fn simulate_key_press(&mut self, keycode_vk: u32, flags: &[String]) -> Result<()> {

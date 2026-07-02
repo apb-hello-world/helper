@@ -23,7 +23,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _; // provides `sync()`
 
-use super::{ActiveApp, Backend, Result, RunningApp, Selection};
+use super::{ActiveApp, Backend, PasteShortcut, Result, RunningApp, Selection};
 use crate::keymap;
 
 // XTEST `type` field == X event type: KeyPress=2, KeyRelease=3.
@@ -226,14 +226,29 @@ impl X11Backend {
 }
 
 impl Backend for X11Backend {
-    fn paste_text(&mut self, text: &str, _html: Option<&str>) -> Result<()> {
-        // Clipboard-based paste (matches the Windows helper): set clipboard, synth Ctrl+V.
+    fn paste_text(&mut self, text: &str, html: Option<&str>) -> Result<()> {
+        self.paste_text_with_shortcut(text, html, PasteShortcut::CtrlV)
+    }
+
+    fn paste_text_with_shortcut(
+        &mut self,
+        text: &str,
+        _html: Option<&str>,
+        shortcut: PasteShortcut,
+    ) -> Result<()> {
+        // Clipboard-based paste (matches the Windows helper): set clipboard, then
+        // synthesize the target app's paste shortcut.
         // TODO: save & restore the user's prior clipboard around the paste; offer text/html.
         self.clipboard_set(text)?;
-        // brief settle so the new owner is registered before Ctrl+V reads it
+        // Brief settle so the new owner is registered before the target app reads it.
         std::thread::sleep(std::time::Duration::from_millis(20));
         let ctrl = keymap::flag_to_keysym("Control").unwrap();
-        self.press_chord(b'v' as u32, &[ctrl])?;
+        let shift = keymap::flag_to_keysym("Shift").unwrap();
+        let mods = match shortcut {
+            PasteShortcut::CtrlV => vec![ctrl],
+            PasteShortcut::CtrlShiftV => vec![ctrl, shift],
+        };
+        self.press_chord(b'v' as u32, &mods)?;
         Ok(())
     }
 

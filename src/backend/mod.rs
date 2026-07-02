@@ -54,6 +54,17 @@ pub trait Backend: Send {
     /// `PasteText`: set the clipboard to `text` (+ optional `html`) and synthesize Ctrl+V.
     fn paste_text(&mut self, text: &str, html: Option<&str>) -> Result<()>;
 
+    /// Same clipboard setup as `paste_text`, but lets the compositor/app-specific
+    /// backend choose a non-default paste chord for terminal emulators.
+    fn paste_text_with_shortcut(
+        &mut self,
+        text: &str,
+        html: Option<&str>,
+        _shortcut: PasteShortcut,
+    ) -> Result<()> {
+        self.paste_text(text, html)
+    }
+
     /// `SimulateKeyPress`: `keycode` is a **Windows VK code** (see keymap.rs); `flags`
     /// are modifier names ("Control"/"Shift"/"Alt"/"Command").
     fn simulate_key_press(&mut self, keycode_vk: u32, flags: &[String]) -> Result<()>;
@@ -117,6 +128,52 @@ pub trait ActiveAppProvider: Send {
     fn name(&self) -> &'static str;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteShortcut {
+    CtrlV,
+    CtrlShiftV,
+}
+
+fn paste_shortcut_for_app(app: &ActiveApp) -> PasteShortcut {
+    if is_terminal_app(app) {
+        PasteShortcut::CtrlShiftV
+    } else {
+        PasteShortcut::CtrlV
+    }
+}
+
+fn is_terminal_app(app: &ActiveApp) -> bool {
+    let haystack =
+        format!("{}\n{}\n{}", app.app_name, app.bundle_id, app.window_title).to_ascii_lowercase();
+    [
+        "alacritty",
+        "blackbox",
+        "com.mitchellh.ghostty",
+        "foot",
+        "ghostty",
+        "gnome-terminal",
+        "io.elementary.terminal",
+        "kitty",
+        "konsole",
+        "kgx",
+        "org.gnome.console",
+        "org.gnome.terminal",
+        "org.kde.konsole",
+        "org.wezfurlong.wezterm",
+        "ptyxis",
+        "qterminal",
+        "rxvt",
+        "terminator",
+        "tilix",
+        "urxvt",
+        "wezterm",
+        "xfce4-terminal",
+        "xterm",
+    ]
+    .iter()
+    .any(|needle| haystack.contains(needle))
+}
+
 impl ActiveAppProvider for kwin::KwinTracker {
     fn current(&self) -> Option<ActiveApp> {
         self.current()
@@ -175,7 +232,26 @@ struct Composed {
 
 impl Backend for Composed {
     fn paste_text(&mut self, text: &str, html: Option<&str>) -> Result<()> {
-        self.inner.paste_text(text, html)
+        let inner = self.inner.get_active_app().unwrap_or_default();
+        let app = if !inner.app_name.is_empty()
+            || !inner.bundle_id.is_empty()
+            || !inner.window_title.is_empty()
+        {
+            inner
+        } else {
+            self.provider.current().unwrap_or_default()
+        };
+        let shortcut = paste_shortcut_for_app(&app);
+        if shortcut != PasteShortcut::CtrlV {
+            log::info!(
+                "paste shortcut: {:?} for appName='{}' bundleId='{}' title='{}'",
+                shortcut,
+                app.app_name,
+                app.bundle_id,
+                app.window_title
+            );
+        }
+        self.inner.paste_text_with_shortcut(text, html, shortcut)
     }
 
     fn simulate_key_press(&mut self, keycode_vk: u32, flags: &[String]) -> Result<()> {
